@@ -124,36 +124,41 @@ attention indicator are merged into ONE shared plugin (`zellij:bars`). If that p
 
    Panes are unaffected; only the bars die. The flood also burns CPU and fills `/tmp`.
 
-2. **Fix without restarting (panes untouched):**
+2. **Fix without restarting (panes untouched) — reload the locations the slots actually use:**
 
    ```bash
-   zellij action start-or-reload-plugin zellij:bars
+   zellij action start-or-reload-plugin zellij:tab-bar
+   zellij action start-or-reload-plugin zellij:status-bar
    ```
 
-   This tears down the trapped instance and rebuilds it, re-binding the existing bar slots.
+   Both must print **nothing**. Empty output means the shared instance was found and rebuilt.
    Verify the flood stopped:
 
    ```bash
    s=$(stat -c %s "$LOG"); sleep 10; echo $(( $(stat -c %s "$LOG") - s ))  # want 0
    ```
 
-   **Caveat:** if the command prints a `plugin_<N>` id instead of nothing, the shared instance
-   was not matched and Zellij *added a new pane* instead of reloading. That pane is unselectable
-   (bars panes are `set_selectable(false)`), so it looks like a ghost you cannot switch to.
-   Remove it:
+   **Do NOT use `zellij:bars`.** Even though 0.46.0 merges the bars into one wasm module, the
+   running instances are registered under their *slot* locations (`zellij:tab-bar`,
+   `zellij:status-bar`) — see `list-panes -a`. `shared_instances_matching` for `zellij:bars`
+   therefore finds nothing, returns `PluginDoesNotExist`, and Zellij falls back to
+   **starting a new pane** instead of reloading. It prints a `plugin_<N>` id when that happens.
+   That pane is unselectable (bars panes are `set_selectable(false)`), so it looks like a ghost
+   you cannot switch to, and it steals width from the tab's real pane. If you ever see it:
 
    ```bash
-   zellij action list-panes -a | grep 'zellij:bars'   # expect only 1-row tab-bar/status-bar
+   zellij action list-panes -a | awk '$5=="plugin" && $14!=1'   # bars are 1 row; bigger = stray
    zellij action close-pane -p plugin_<N>
    ```
 
 3. **`reload-config` does not help.** There is no such subcommand in 0.46.0, and a config reload
    only propagates options — it never re-instantiates a plugin. The plugin reload above is the lever.
 
-4. **Reduce recurrence.** The attention indicator is the usual trigger. `session_indicator false`
-   in `~/.config/zellij/config.kdl` stops the counts feed entirely (the bars' `Subscribe` returns
-   early, so the indicator never renders). The config watcher applies it live, but a *running*
-   plugin keeps its cached state — run step 2 afterwards for it to take effect.
+4. **`session_indicator false` reduces but does NOT prevent it.** It stops the counts feed
+   (the bars' `Subscribe` returns early, so the indicator never renders) and removes one trigger,
+   but the trap has recurred with it set — so the fault is elsewhere in the shared bars module,
+   not only the indicator. Keep step 2 as the recovery. The config option applies live via the
+   config watcher, but a *running* plugin keeps cached state, so run step 2 after changing it.
 
 ## A floating pane you opened is not visible
 
