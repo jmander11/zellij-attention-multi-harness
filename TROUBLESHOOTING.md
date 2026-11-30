@@ -181,3 +181,36 @@ panes (even the tab-bar/status-bar), so an empty dump says nothing. Only termina
 **On >= 0.46.0 with `session_indicator false`:** the indicator in the tab bar was the click target
 that opened the Session Manager overlay. With it disabled, use `Alt f` (`ToggleFloatingPanes`),
 pane-mode `w`, or the session-mode session-manager launcher instead.
+
+## Root cause of the bars crash, and the version that fixes it
+
+Upstream **issue #5953** — *"Shared `bars` plugin leaks ephemeral CLI client IDs → hits 16 MB
+Wasmi limit (`growth operation limited`) → permanent `out of bounds memory access` loop"*.
+
+Mechanism in 0.46.0: the shared `bars` instance leaks an entry for every ephemeral CLI `client_id`
+whenever `SessionState::last_active_client` is `None`. Each later broadcast (`PaneUpdate`,
+`GlobalAttentionUpdate`) clones full pane/attention state into every leaked entry until the WASM
+instance hits Wasmi's hard 16 MB linear-memory cap and traps. The trap skips Rust `Drop`, leaving
+the guest's stdin mutex locked and `STATE` permanently borrowed; `report_instance_error`
+(`plugins/shared.rs`) then keeps the poisoned instance alive and keeps dispatching into it, so the
+shadow-stack pointer underflows and every call traps with `out of bounds memory access` forever.
+
+**This plugin is the leak driver.** It runs `zellij action` every 1.5 s poll tick, and each CLI
+call with no attached client falls back to its own ephemeral id. That is why the crash kept coming
+back even with `session_indicator false` — the indicator was never the cause.
+
+**Fixed upstream in PR #5955** (merged Nov 19 2026), shipped in **v0.46.1** (Nov 24 2026). The fix
+skips the `InputReceived` broadcast when the action is attributed to an ephemeral CLI client:
+
+```rust
+fn is_attributed_to_ephemeral_cli_client(client_id, cli_client_id, is_cli_client) -> bool {
+    is_cli_client && cli_client_id == Some(client_id)
+}
+```
+
+Note the 0.46.1 changelog does not credit the PR number — verify by grepping the compare diff for
+`is_attributed_to_ephemeral_cli_client`, not by reading the release notes.
+
+So: **upgrade to >= 0.46.1**, don't patch the source. Until the *server* is restarted it still runs
+the 0.46.0 code and can still trap — the new binary only takes effect on the next server start.
+Reload (`zellij:tab-bar` + `zellij:status-bar`) remains the in-session workaround.
