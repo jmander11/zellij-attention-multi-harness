@@ -214,3 +214,29 @@ Note the 0.46.1 changelog does not credit the PR number — verify by grepping t
 So: **upgrade to >= 0.46.1**, don't patch the source. Until the *server* is restarted it still runs
 the 0.46.0 code and can still trap — the new binary only takes effect on the next server start.
 Reload (`zellij:tab-bar` + `zellij:status-bar`) remains the in-session workaround.
+
+## Watchdog: self-healing the bars trap (0.46.0 only)
+
+`~/.local/bin/zellij-bars-watchdog.sh`, cron `*/2 * * * *`. Counts `failed to (call shared_update|
+render shared plugin slot)` lines in the newest server log; if the count grew since the last run it
+reloads `zellij:tab-bar` + `zellij:status-bar`, and closes the pane if a command ever echoes a
+`plugin_<N>` id. State in `/tmp/zellij-bars-watchdog.<uid>.state`; first run seeds without acting;
+a count *drop* means the log rotated, so it reseeds. Remove with `crontab -e` once the server runs
+>= 0.46.1.
+
+## Why the plugin cannot throttle this (do not retry this idea)
+
+The leak only runs while `SessionState::last_active_client` is `None`, i.e. while detached, so
+"pause polling when nobody is attached" looks like the right plugin-side fix. It is not, because
+there is no reliable detached signal from the CLI:
+
+- `list-clients` keeps **stale client entries** whose ids never get reclaimed (observed: `279`,
+  `14078472`, `14101203` all persisting unchanged for 40 s, two of them long-dead). So the row
+  count never reaches zero after a detach, and the gate would never fire.
+- The huge ids also show how fast the server's `ClientId` counter churns under CLI traffic (~14 M
+  in two weeks), which is the same churn that feeds the leak.
+- The CLI hardcodes `client_id: None` (`zellij-client/src/cli_client.rs`), so an action can never
+  be attributed to a stable id from the plugin side.
+
+Net: plugin-side changes can only lower the call rate, never close the leak. Upgrade to >= 0.46.1
+(PR #5955) is the fix; the watchdog covers the window until the server actually restarts.
