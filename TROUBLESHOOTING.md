@@ -217,12 +217,19 @@ Reload (`zellij:tab-bar` + `zellij:status-bar`) remains the in-session workaroun
 
 ## Watchdog: self-healing the bars trap (0.46.0 only)
 
-`~/.local/bin/zellij-bars-watchdog.sh`, cron `*/2 * * * *`. Counts `failed to (call shared_update|
-render shared plugin slot)` lines in the newest server log; if the count grew since the last run it
-reloads `zellij:tab-bar` + `zellij:status-bar`, and closes the pane if a command ever echoes a
-`plugin_<N>` id. State in `/tmp/zellij-bars-watchdog.<uid>.state`; first run seeds without acting;
-a count *drop* means the log rotated, so it reseeds. Remove with `crontab -e` once the server runs
->= 0.46.1.
+`~/.local/bin/zellij-bars-watchdog.sh`, cron `*/2 * * * *`. Two triggers:
+
+* **Reactive** — counts `failed to (call shared_update|render shared plugin slot)` lines in the
+  newest server log and reloads if the count grew since the last run.
+* **Proactive** — reloads every `ZELLIJ_BARS_RESET_INTERVAL_S` (default 900s) even when quiet. The
+  trap only fires on hitting Wasmi's hard 16 MB cap and a reload builds a fresh instance with
+  fresh memory, so a scheduled reset stays *ahead* of the cap and the bars never visibly break.
+  Observed refill times ranged from ~45 min to ~21 h, so 15 min is comfortably inside the worst case.
+
+Both reload `zellij:tab-bar` + `zellij:status-bar`, and close the pane if a command ever echoes a
+`plugin_<N>` id. State in `/tmp/zellij-bars-watchdog.<uid>.state` and `.last`; the first run seeds
+and resets; a count *drop* means the log rotated, so it reseeds. Remove with `crontab -e` once the
+server runs >= 0.46.1.
 
 ## Why the plugin cannot throttle this (do not retry this idea)
 
